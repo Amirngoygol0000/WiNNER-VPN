@@ -1,15 +1,21 @@
 # WiNNER VPN
 
-Private Android client project for WiNNER VPN.
+A native Android VPN client with a premium dark, dimensional interface.
 
-## Product direction
-- Premium dark interface with dimensional neon-red visual language.
-- WiNNER Smart Connect, WiNNER Country Select, and WiNNER Multi-Location.
-- Native Android / Jetpack Compose foundation.
-- No panel credentials or subscription tokens are stored in the repository or APK source.
+## UI foundation
+- Animated neon-red core, layered glow and depth effects.
+- WiNNER Smart Connect, WiNNER Country Select and WiNNER Multi-Location modes.
+- Dedicated Home, Locations, Activity and Settings screens.
+- UI clearly distinguishes visual scaffolding from a live VPN connection.
 
 ## Build
-GitHub Actions builds the Android release variant on pushes to main and on manual dispatch. The current workflow uploads an **unsigned** release APK artifact. A permanent, privately backed-up signing key must be configured before publishing production updates.
+GitHub Actions runs `:app:assembleRelease` on pushes to `main` and manual dispatch. The current workflow produces an **unsigned** APK artifact.
 
-## Current implementation status
-The first commit establishes the Android app shell and UI foundation. The VPN transport engine, verified panel-feed parsing, server health checks, and signed production packaging are not yet integrated. The UI intentionally does not claim a VPN connection is active until a real transport engine is wired and tested.
+## Release blockers
+- Integrate and validate the VLESS transport engine and panel-feed parser.
+- Replace placeholder location entries with verified, live server inventory.
+- Add the Android VpnService permission/foreground-service lifecycle and test real traffic routing.
+- Configure a permanent signing key through GitHub Actions secrets and produce a signed APK.
+- Test connection, reconnect, DNS, IPv4/IPv6 behavior, and failure recovery.
+
+No provider passwords, UUIDs, subscription tokens, or signing secrets belong in source control or in the APK source.
