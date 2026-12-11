@@ -214,7 +214,8 @@ private fun HomePage(mode: String, onMode: (String) -> Unit, country: String, on
                 }
             }
             Text("CONNECTION WILL BE ENABLED AFTER VPN ENGINE INTEGRATION", Modifier.fillMaxWidth().padding(top = 9.dp), color = Color(0xFF626775), fontSize = 7.sp, letterSpacing = .55.sp, textAlign = TextAlign.Center)
-        }
+
+            Text("TG : @WiNNER_ONTOP", Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp), color = Red, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp, textAlign = TextAlign.Center)        }
     }
 }
 
