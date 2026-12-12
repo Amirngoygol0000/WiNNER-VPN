@@ -1,0 +1,168 @@
+--- a/app/src/main/java/com/winner/vpn/engine/ConnectionManager.kt
++++ b/app/src/main/java/com/winner/vpn/engine/ConnectionManager.kt
+@@ -18,6 +18,7 @@
+ import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.withTimeoutOrNull
+ import kotlinx.coroutines.withContext
+ import java.io.File
+ 
+@@ -120,8 +121,21 @@
+                     val intent = Intent(appContext, WinnerVpnService::class.java)
+                         .setAction(WinnerVpnService.ACTION_START)
+                     ContextCompat.startForegroundService(appContext, intent)
+-                    // tun establishment is asynchronous; vpnActive arrives from
+-                    // WinnerVpnService.vpnActive. The tunnel itself is already proven.
++                    // The Xray SOCKS probe only proves the local engine path. Do not
++                    // report a full-device VPN connection until TUN + hev both start.
++                    val vpnStarted = withTimeoutOrNull(VPN_START_TIMEOUT_MS) {
++                        WinnerVpnService.vpnActive.first { active -> active }
++                    } == true
++                    if (!vpnStarted) {
++                        runCatching {
++                            appContext.startService(
++                                Intent(appContext, WinnerVpnService::class.java)
++                                    .setAction(WinnerVpnService.ACTION_STOP)
++                            )
++                        }
++                        fail("connect_vpn_start_failed")
++                        return@launch
++                    }
+                 }
+                 activityRepository.log(
+                     EventTypes.NOTICE_UPDATED, "tunnel verified ${verify.latencyMs}ms"
+@@ -129,7 +143,7 @@
+                 _state.value = ConnectState(
+                     phase = ConnectPhase.CONNECTED,
+                     mode = mode,
+-                    vpnActive = WinnerVpnService.vpnActive.value,
++                    vpnActive = mode == ConnectMode.VPN && WinnerVpnService.vpnActive.value,
+                     latencyMs = verify.latencyMs,
+                     engineLogTail = process.logTail()
+                 )
+@@ -207,6 +221,7 @@
+         const val VERIFY_TARGET_HOST = "www.gstatic.com"
+         const val VERIFY_TARGET_PORT = 80
+         const val VERIFY_TARGET_PATH = "/generate_204"
++        const val VPN_START_TIMEOUT_MS = 8_000L
+     }
+ }
+ 
+--- a/app/src/main/java/com/winner/vpn/engine/WinnerVpnService.kt
++++ b/app/src/main/java/com/winner/vpn/engine/WinnerVpnService.kt
+@@ -35,6 +35,12 @@
+         serviceInstance = this
+     }
+ 
++    override fun onRevoke() {
++        stopTunnel()
++        stopSelf()
++        super.onRevoke()
++    }
++
+     override fun onDestroy() {
+         stopTunnel()
+         serviceInstance = null
+@@ -57,41 +63,58 @@
+         if (tunnelFd != -1) return
+         startInForeground()
+ 
+-        val configFile = writeHevConfig()
+-        val builder = Builder()
+-            .addAddress("198.18.0.1", 32)
+-            .addAddress("fdfe:dcba:9876::1", 126)
+-            .addRoute("0.0.0.0", 1)
+-            .addRoute("128.0.0.0", 1)
+-            .addRoute("::", 1)
+-            .addRoute("8000::", 1)
+-            .addDnsServer("1.1.1.1")
+-            .addDnsServer("8.8.8.8")
+-            .setMtu(TUN_MTU)
+-            .setSession("WiNNER VPN")
+-        runCatching { builder.addDisallowedApplication(packageName) }
+-
+-        val established = builder.establish()
+-        if (established == null) {
++        var configFile: File? = null
++        var detachedFd = -1
++        try {
++            val config = writeHevConfig()
++            configFile = config
++            val builder = Builder()
++                .addAddress("198.18.0.1", 32)
++                .addAddress("fdfe:dcba:9876::1", 126)
++                .addRoute("0.0.0.0", 1)
++                .addRoute("128.0.0.0", 1)
++                .addRoute("::", 1)
++                .addRoute("8000::", 1)
++                .addDnsServer("1.1.1.1")
++                .addDnsServer("8.8.8.8")
++                .setMtu(TUN_MTU)
++                .setSession("WiNNER VPN")
++            // Do not swallow this: if the app UID enters its own TUN, Xray's
++            // outbound connection can loop back into the tunnel indefinitely.
++            builder.addDisallowedApplication(packageName)
++
++            val established = builder.establish()
++            if (established == null) {
++                throw IllegalStateException("vpn_interface_establish_failed")
++            }
++            detachedFd = established.detachFd()
++            tunnelFd = detachedFd
++            val started = TProxyService.TProxyStartService(config.absolutePath, detachedFd)
++            if (!started) {
++                throw IllegalStateException("hev_tunnel_start_failed")
++            }
++            // The native tunnel now owns the detached descriptor.
++            vpnActiveFlow.value = true
++        } catch (t: Throwable) {
++            vpnActiveFlow.value = false
++            if (detachedFd >= 0) {
++                // The native engine did not accept ownership, so close the FD here.
++                runCatching { ParcelFileDescriptor.adoptFd(detachedFd).close() }
++            }
+             tunnelFd = -1
++            configFile?.delete()
++            stopForeground(STOP_FOREGROUND_REMOVE)
+             stopSelf()
+         }
+     }
+ 
+     private fun stopTunnel() {
+-        runCatching { if (tunnelFd != -1) TProxyService.TProxyStopService() }
++        if (tunnelFd != -1) {
++            runCatching { TProxyService.TProxyStopService() }
++        }
+         tunnelFd = -1
+         vpnActiveFlow.value = false
++        File(filesDir, "engine/hev_tun.yml").delete()
+     }
+ 
+--- a/app/src/main/java/com/winner/vpn/engine/XrayConfigComposer.kt
++++ b/app/src/main/java/com/winner/vpn/engine/XrayConfigComposer.kt
+@@ -96,7 +96,7 @@
+                     val list = it.split(',').map { a -> a.trim() }.filter { a -> a.isNotEmpty() }
+                     if (list.isNotEmpty()) {
+                         stream.append(",\"alpn\":[")
+-                            .append(list.joinToString(",") { "\"" + jsonEscape(it) + "\"" })
++                            .append(list.joinToString(",") { value -> "\"" + jsonEscape(value) + "\"" })
+                             .append("]")
+                     }
+                 }
+--- a/app/src/test/java/com/winner/vpn/XrayConfigComposerTest.kt
++++ b/app/src/test/java/com/winner/vpn/XrayConfigComposerTest.kt
+@@ -87,4 +87,13 @@
+         )
+         assertTrue(json.contains("\"allowInsecure\":true"))
+     }
++    @Test
++    fun `composes each tls alpn value independently`() {
++        val json = XrayConfigComposer.compose(
++            parse("vless://$uuid@example.com:443?security=tls&alpn=h2%2Chttp%2F1.1#ALPN")
++        )
++        assertTrue(json.contains("\"alpn\":[\"h2\",\"http/1.1\"]"))
++        assertFalse(json.contains("\"alpn\":[\"h2,http/1.1\"]"))
++    }
++
+ }

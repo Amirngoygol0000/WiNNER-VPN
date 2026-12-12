@@ -1,0 +1,95 @@
+name: WiNNER Android CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winner-android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Compile and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify complete VPN engine sources are present
+        shell: bash
+        run: |
+          set -euo pipefail
+          required_sources=(
+            WinnerVpnService.kt
+            XrayLauncher.kt
+            XrayConfigComposer.kt
+            TunnelVerifier.kt
+            ConnectionManager.kt
+          )
+          missing=()
+          for source in "${required_sources[@]}"; do
+            if ! find app/src/main -type f -name "$source" -print -quit | grep -q .; then
+              missing+=("$source")
+            fi
+          done
+          required_native=(
+            app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so
+            app/src/main/jniLibs/arm64-v8a/libxray.so
+          )
+          for file in "${required_native[@]}"; do
+            if [[ ! -s "$file" ]]; then
+              missing+=("$file")
+            fi
+          done
+          if ! grep -q "android.permission.BIND_VPN_SERVICE" app/src/main/AndroidManifest.xml; then
+            missing+=("VPN service declaration (android.permission.BIND_VPN_SERVICE) in AndroidManifest.xml")
+          fi
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::This repository does not yet contain the complete WiNNER VPN engine. A successful starter-app build must not be treated as a VPN release."
+            printf "Missing: %s\n" "${missing[@]}"
+            exit 1
+          fi
+          echo "Full VPN engine source and required arm64 native binaries are present."
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Verify Android SDK
+        run: |
+          test -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools"
+          echo "Android SDK: ${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          ls "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platforms"
+
+      - name: Run unit tests
+        run: gradle --no-daemon testDebugUnitTest
+
+      - name: Assemble debug APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: winner-vpn-debug-${{ github.sha }}
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7

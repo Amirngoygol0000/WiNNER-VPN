@@ -1,0 +1,158 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -6,10 +6,9 @@
+     id("com.google.devtools.ksp")
+ }
+ 
+-// Optional release signing: provide keystore.properties at project root
+-// (storeFile, storePassword, keyAlias, keyPassword). It is intentionally NOT
+-// part of the repository. Without it, release builds fall back to the debug
+-// key so the APK stays installable for testing.
++// Release signing is intentionally local-only. Never publish or commit the
++// keystore. Without keystore.properties, release output remains unsigned rather
++// than silently using the debug key (which is unsuitable for distribution).
+ val ksProps = Properties()
+ val ksFile = rootProject.file("keystore.properties")
+ if (ksFile.exists()) {
+@@ -49,10 +48,8 @@
+                 getDefaultProguardFile("proguard-android-optimize.txt"),
+                 "proguard-rules.pro"
+             )
+-            signingConfig = if (ksFile.exists()) {
+-                signingConfigs.getByName("release")
+-            } else {
+-                signingConfigs.getByName("debug")
++            if (ksFile.exists()) {
++                signingConfig = signingConfigs.getByName("release")
+             }
+         }
+         debug {
+
+--- a/app/src/main/java/com/winner/vpn/engine/ConnectionManager.kt
++++ b/app/src/main/java/com/winner/vpn/engine/ConnectionManager.kt
+@@ -2,6 +2,7 @@
+ 
+ import android.content.Context
+ import android.content.Intent
++import android.os.Build
+ import androidx.core.content.ContextCompat
+@@ -13,10 +14,12 @@
+ import com.winner.vpn.data.repo.LocationRepository
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
+@@
+ import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.flow.collect
+@@ -50,6 +53,9 @@
+     @Volatile
+     private var currentConfigName: String? = null
+ 
++    @Volatile
++    private var vpnMonitor: Job? = null
++
+@@ -67,6 +73,12 @@
+             _state.value = ConnectState(phase = ConnectPhase.STARTING_ENGINE, mode = mode)
+             try {
++                vpnMonitor?.cancel()
++                vpnMonitor = null
++                if (!isLinuxTestRunner && !XrayLauncher.supportsAbi(Build.SUPPORTED_ABIS)) {
++                    fail("engine_unsupported_abi")
++                    return@launch
++                }
+@@ -147,6 +159,23 @@
+                     engineLogTail = process.logTail()
+                 )
++                if (mode == ConnectMode.VPN) {
++                    vpnMonitor = scope.launch(Dispatchers.IO) {
++                        WinnerVpnService.vpnActive.collect { active ->
++                            if (!active && _state.value.phase == ConnectPhase.CONNECTED &&
++                                _state.value.mode == ConnectMode.VPN) {
++                                val tail = running?.logTail() ?: emptyList()
++                                running?.stop()
++                                running = null
++                                _state.value = ConnectState(
++                                    phase = ConnectPhase.FAILED,
++                                    errorKey = "vpn_tunnel_lost",
++                                    engineLogTail = tail
++                                )
++                                activityRepository.log(
++                                    EventTypes.NOTICE_UPDATED,
++                                    "VPN tunnel lost; engine stopped"
++                                )
++                                vpnMonitor = null
++                                return@collect
++                            }
++                        }
++                    }
++                }
+@@ -179,6 +208,8 @@
+     fun stop() {
+         if (_state.value.phase == ConnectPhase.IDLE) return
+         scope.launch(Dispatchers.IO) {
++            vpnMonitor?.cancel()
++            vpnMonitor = null
+@@ -200,6 +231,8 @@
+     private fun fail(errorKey: String) {
++        vpnMonitor?.cancel()
++        vpnMonitor = null
+@@
+--- a/app/src/main/java/com/winner/vpn/engine/WinnerVpnService.kt
++++ b/app/src/main/java/com/winner/vpn/engine/WinnerVpnService.kt
+@@ -97,6 +97,9 @@
+             vpnActiveFlow.value = false
++            runCatching {
++                if (TProxyService.TProxyIsRunning()) TProxyService.TProxyStopService()
++            }
+@@
+--- a/app/src/main/java/com/winner/vpn/engine/XrayLauncher.kt
++++ b/app/src/main/java/com/winner/vpn/engine/XrayLauncher.kt
+@@ -8,6 +8,10 @@
+ object XrayLauncher {
++
++    /** Xray executables are bundled only for these Android ABIs. */
++    fun supportsAbi(abis: Array<String>): Boolean =
++        abis.any { it == "arm64-v8a" || it == "x86_64" }
+@@
+--- a/app/src/main/java/com/winner/vpn/ui/home/HomeScreen.kt
++++ b/app/src/main/java/com/winner/vpn/ui/home/HomeScreen.kt
+@@ -452,6 +452,8 @@
+     "engine_start_failed" -> stringResource(R.string.engine_start_failed)
++    "engine_unsupported_abi" -> stringResource(R.string.engine_unsupported_abi)
++    "vpn_tunnel_lost" -> stringResource(R.string.vpn_tunnel_lost)
+@@
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -186,6 +186,8 @@
+     <string name="connect_verify_failed">Tunnel verification failed</string>
++    <string name="engine_unsupported_abi">This device architecture is not supported by the bundled Xray engine</string>
++    <string name="vpn_tunnel_lost">VPN tunnel stopped or permission was revoked</string>
+@@
+--- a/app/src/main/res/values-fa/strings.xml
++++ b/app/src/main/res/values-fa/strings.xml
+@@ -186,6 +186,8 @@
+     <string name="connect_verify_failed">راستی‌آزمایی تونل ناموفق بود</string>
++    <string name="engine_unsupported_abi">معماری این دستگاه توسط موتور Xray همراه برنامه پشتیبانی نمی‌شود</string>
++    <string name="vpn_tunnel_lost">تونل VPN متوقف شد یا مجوز آن لغو شد</string>
+@@
+--- /dev/null
++++ b/app/src/test/java/com/winner/vpn/XrayLauncherAbiTest.kt
+@@ -0,0 +1,19 @@
++package com.winner.vpn
++
++import com.winner.vpn.engine.XrayLauncher
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class XrayLauncherAbiTest {
++    @Test fun supportsBundled64BitAbis() {
++        assertTrue(XrayLauncher.supportsAbi(arrayOf("arm64-v8a")))
++        assertTrue(XrayLauncher.supportsAbi(arrayOf("x86_64")))
++    }
++
++    @Test fun rejectsAbisWithoutBundledXrayExecutable() {
++        assertFalse(XrayLauncher.supportsAbi(arrayOf("armeabi-v7a")))
++        assertFalse(XrayLauncher.supportsAbi(arrayOf("x86")))
++        assertFalse(XrayLauncher.supportsAbi(emptyArray()))
++    }
++}
