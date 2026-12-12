@@ -42,6 +42,8 @@
                      engineLogTail = process.logTail()
                  )
 @@ -207,6 +221,7 @@
+         const val VERIFY_TARGET_HOST = "www.gstatic.com"
+         const val VERIFY_TARGET_PORT = 80
          const val VERIFY_TARGET_PATH = "/generate_204"
 +        const val VPN_START_TIMEOUT_MS = 8_000L
      }
@@ -120,11 +122,11 @@
 +                // The native engine did not accept ownership, so close the FD here.
 +                runCatching { ParcelFileDescriptor.adoptFd(detachedFd).close() }
 +            }
-+            tunnelFd = -1
+             tunnelFd = -1
 +            configFile?.delete()
 +            stopForeground(STOP_FOREGROUND_REMOVE)
-+            stopSelf()
-+        }
+             stopSelf()
+         }
      }
  
      private fun stopTunnel() {
