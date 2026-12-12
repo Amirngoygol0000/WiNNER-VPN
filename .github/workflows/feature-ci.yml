@@ -37,12 +37,14 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
+      # GitHub's ubuntu-latest image already includes the Android SDK.
+      # Avoid setup-android's sdkmanager "tools" install, which is obsolete
+      # on current command-line-tools distributions.
+      - name: Verify Android SDK
         run: |
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          test -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools"
+          echo "Android SDK: ${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          ls "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platforms"
 
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
