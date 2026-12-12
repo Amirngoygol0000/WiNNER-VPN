@@ -26,6 +26,42 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Verify complete VPN engine sources are present
+        shell: bash
+        run: |
+          set -euo pipefail
+          required_sources=(
+            WinnerVpnService.kt
+            XrayLauncher.kt
+            XrayConfigComposer.kt
+            TunnelVerifier.kt
+            ConnectionManager.kt
+          )
+          missing=()
+          for source in "${required_sources[@]}"; do
+            if ! find app/src/main -type f -name "$source" -print -quit | grep -q .; then
+              missing+=("$source")
+            fi
+          done
+          required_native=(
+            app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so
+            app/src/main/jniLibs/arm64-v8a/libxray.so
+          )
+          for file in "${required_native[@]}"; do
+            if [[ ! -s "$file" ]]; then
+              missing+=("$file")
+            fi
+          done
+          if ! grep -q "android.permission.BIND_VPN_SERVICE" app/src/main/AndroidManifest.xml; then
+            missing+=("VPN service declaration (android.permission.BIND_VPN_SERVICE) in AndroidManifest.xml")
+          fi
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::This repository does not yet contain the complete WiNNER VPN engine. A successful starter-app build must not be treated as a VPN release."
+            printf "Missing: %s\n" "${missing[@]}"
+            exit 1
+          fi
+          echo "Full VPN engine source and required arm64 native binaries are present."
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -37,9 +73,6 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      # GitHub's ubuntu-latest image already includes the Android SDK.
-      # Avoid setup-android's sdkmanager "tools" install, which is obsolete
-      # on current command-line-tools distributions.
       - name: Verify Android SDK
         run: |
           test -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools"
